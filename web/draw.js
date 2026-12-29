@@ -10,7 +10,7 @@ export function spine(b) {
   }
   if (b.act) return t => { const [x, y, tx, ty] = b.act.at(L * (1 - t)); return wob(x, y, tx, ty, t); };
   const { H, F } = b, k = L / 3, top = [Math.sin(b.tilt), Math.cos(b.tilt)];
-  const g = b.touch, bx = (F.x - H.x) / L * (1 - g), by = (F.y - H.y) / L * (1 - g) + g, bl = Math.hypot(bx, by) || 1, bot = [bx / bl, by / bl];   // 上端顺着头的歪向，脚踩地时下端竖直；离地时慢慢转过去，不突然一折
+  const g = Number.isFinite(b.touchSmooth) ? b.touchSmooth : b.touch, bx = (F.x - H.x) / L * (1 - g), by = (F.y - H.y) / L * (1 - g) + g, bl = Math.hypot(bx, by) || 1, bot = [bx / bl, by / bl];   // 上端顺着头的歪向，脚踩地时下端竖直；离地或跨平台时平滑过渡，不突然一折
   const P = [[H.x, H.y], [H.x + top[0] * k, H.y + top[1] * k], [F.x - bot[0] * k, F.y - bot[1] * k], [F.x, F.y]];
   return t => {
     const u = 1 - t, c = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t], d = [u * u, 2 * u * t, t * t];

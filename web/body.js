@@ -17,7 +17,7 @@ export class Body {
   constructor(dim) {            // dim: { nat 腋下到脚的自然长度, sitH 坐高, half 身体半宽, head 腋下到头顶, side 贴边站时离屏幕边多远, doll 不变长 }
     this.dim = dim; this.mode = 'sit';
     this.H = { x: 0, y: 0, vx: 0, vy: 0 }; this.F = { x: 0, y: 0, vx: 0, vy: 0 };
-    this.q = 1; this.qv = 0; this.shear = 0; this.tilt = 0; this.jelly = 0; this.jt = 0;
+    this.q = 1; this.qv = 0; this.shear = 0; this.tilt = 0; this.touchSmooth = 1; this.jelly = 0; this.jt = 0;
     this.hold = 0; this.sv = 0; this.dent = 0; this.thrown = false; this.pull = null; this.aim = null; this.grow = this.act = null; this.events = [];
   }
   setWorld(w, floor) { this.w = w; this.floor = floor; const p = this.padX; this.F.x = clamp(this.F.x || this.wall(w), p, Math.max(p, w - p)); if (this.mode === 'sit') this.F.y = floor; }
@@ -115,6 +115,10 @@ export class Body {
     this.jt += dt; this.jelly *= Math.exp(-3.2 * dt);
     const lean = this.mode === 'sit' || this.mode === 'grow' || this.mode === 'act' ? 0 : this.dim.doll ? clamp(Math.atan2(F.x - H.x, F.y - H.y) * .5, -.5, .5) : clamp(-H.vx * .00035, -.4, .4);
     this.tilt += (lean - this.tilt) * (1 - Math.exp(-10 * dt));
+    // 用缓动地面 shadowFloor + 指数平滑计算视觉触地系数，防止拉长后左右快速甩过输入框/侧栏边缘时弧度瞬间暴增
+    const visGround = Number.isFinite(this.shadowFloor) ? Math.max(this.floor, this.shadowFloor) : this.floor;
+    const rawTouch = clamp(1 - (visGround - F.y) / 70, 0, 1);
+    this.touchSmooth += (rawTouch - this.touchSmooth) * (1 - Math.exp(-10 * dt));
     const px = this.padX, maxX = Math.max(px, this.w - px), minY = this.minHeadY;
     if (F.x < px) { F.x = px; if (F.vx < 0) F.vx = 0; }
     else if (F.x > maxX) { F.x = maxX; if (F.vx > 0) F.vx = 0; }
@@ -200,7 +204,7 @@ export class Body {
     H.x += (tx - H.x) * f;
     H.y += (Math.min(ty, this.floor - dim.nat * .55) - H.y) * f;
     H.vx += ((H.x - ox) / dt - H.vx) * .1; H.vy += ((H.y - oy) / dt - H.vy) * .1;
-    const dx = H.x - F.x, dy = H.y - F.y, L = Math.hypot(dx, dy) || 1, ext = L - dim.nat * SHORT, ux = dx / L, uy = dy / L, g = this.touch;
+    const dx = H.x - F.x, dy = H.y - F.y, L = Math.hypot(dx, dy) || 1, ext = L - dim.nat * SHORT, ux = dx / L, uy = dy / L, g = this.touchSmooth;
     const back = Math.max(0, (F.vx - H.vx) * ux + (F.vy - H.vy) * uy);                      // 正在往回缩：只在这时候刹一点，回弹才顺
     const a = (ext > 0 ? G * (ext < GIVE ? ext / GIVE : 1 + SOFT * (ext / GIVE - 1)) : 40 * ext) - RECOIL * back;
     F.vy += (G + a * uy) * dt; F.vx += ((ext > 0 ? a * ux : a * ux * (1 - g)) + (g * SLIP + (1 - g) * SWAY) * dx - g * GRIP * F.vx) * dt;
