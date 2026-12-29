@@ -200,6 +200,7 @@ const boxOf = (...m) => {
     Math.min(H, Math.ceil((y1 + 16) / 64) * 64),
   ];
 };
+let fullCanvasUntil = 0;
 function draw() {
   const l = look(), c = cfg.poses?.[l] ?? (skit?.on ? skit.cfg : l === 'sit_sleep' ? cfg.sleep : cfg.sit), dolls = toy.on && brain.hug <= 0 ? [toy.rows()] : [];
   const sit = body.mode === 'sit', wide = sit ? c.bodyW * sS * 1.05 : body.act ? body.act.wide : cfg.noodle.bodyW * sN * 2;
@@ -207,11 +208,19 @@ function draw() {
   const mesh = dance ? dance.map(l => l[0]) : sit ? [seat] : cfg.doll ? [dollMesh(body, l === 'reach' ? cfg.reach : cfg.noodle, sN)] : noodleMesh(body, l === 'hang' ? cfg.hang : l === 'noodle_reach' ? cfg.reach : cfg.noodle, sN, cfg.fur), sh = shadowRows(body, wide, dance ? skit.lift(sS) : 0);
   const zs = l === 'sit_sleep' ? zRows(body.F.x + cfg.sit.bodyW * sS * .3, body.F.y - (cfg.sleep.foot - cfg.sleep.top) * sS + 2, time) : [];
   const fs = skit?.on ? skit.bubbles(body, c.bodyW * sS, (c.foot - c.top) * sS) : [], ps = fx.on ? fx.rows() : []; if (skit?.snot && skit.on) ps.push(Fx.snot(...spot(l, cfg.spots.nose), skit.snot * size));
-  // 按 2D 实际顶点包围盒开画布：站在输入框上跳跃或任意高度活动都不会被顶边裁断，同时静止时仍保持小框省电
-  const [x0, y0, x1, y1] = boxOf(sh, ...mesh, ...dolls, ...zs.map(z => z[0]), ...fs.map(f => f[0]), ...ps.map(f => f[0]));
-  const bx = Math.min(x0, Math.max(0, W - 64)), by = Math.min(y0, Math.max(0, H - 64));
-  const bw = Math.min(W - bx, Math.max(64, x1 - bx)), bh = Math.min(H - by, Math.max(64, y1 - by));
-  gl.begin(bx, by, bw, bh, devicePixelRatio || 1);
+  const now = performance.now();
+  const dynamic = !sit || Boolean(body.pull) || !body.planted || body.wobbly || dolls.length > 0 || Boolean(skit?.on) || fx.on || now < boostUntil;
+  if (dynamic) fullCanvasUntil = now + 900;
+  // 运动/拉长/甩动期间锁定全窗口画布 (0,0,W,H)，杜绝 64px 分块重分配与 CSS translate 异步错位导致的瞬间位移；
+  // 静坐平稳 900ms 后自动缩回紧凑小框保持省电。
+  if (dynamic || now < fullCanvasUntil) {
+    gl.begin(0, 0, W, H, devicePixelRatio || 1);
+  } else {
+    const [x0, y0, x1, y1] = boxOf(sh, ...mesh, ...dolls, ...zs.map(z => z[0]), ...fs.map(f => f[0]), ...ps.map(f => f[0]));
+    const bx = Math.min(x0, Math.max(0, W - 64)), by = Math.min(y0, Math.max(0, H - 64));
+    const bw = Math.min(W - bx, Math.max(64, x1 - bx)), bh = Math.min(H - by, Math.max(64, y1 - by));
+    gl.begin(bx, by, bw, bh, devicePixelRatio || 1);
+  }
   gl.mesh(shadow, sh); if (dance) for (const d of dance) gl.mesh(d[1], d[0], d[2]); else for (const m of mesh) gl.mesh((skit?.on ? skit.tex : cfg.tex)[l], m); for (const [q, a] of fs) gl.mesh(foam, q, a); for (const d of dolls) gl.mesh(cfg.tex.toy_fish, d); for (const [q, a] of ps) gl.mesh(glyphs, q, a); for (const [q, a] of zs) gl.mesh(zed, q, a);
 }
 let lastCrew = '', crewT = 0, wasGrow = false;

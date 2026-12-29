@@ -206,6 +206,17 @@ export class Body {
     F.vy += (G + a * uy) * dt; F.vx += ((ext > 0 ? a * ux : a * ux * (1 - g)) + (g * SLIP + (1 - g) * SWAY) * dx - g * GRIP * F.vx) * dt;
     F.vy *= Math.exp(-1.2 * dt); F.vx *= Math.exp(-1.7 * dt);
     F.x += F.vx * dt; F.y += F.vy * dt;
+    // 防止急速上下甩动时脚底惯性冲过腋下导致身体 180° 对折穿模（保留左右自由甩荡）
+    const minSpan = dim.nat * .35;
+    if (F.y < H.y + minSpan) {
+      if (H.y + minSpan <= this.floor) {
+        F.y = H.y + minSpan;
+      } else {
+        F.y = this.floor;
+        H.y = Math.max(this.minHeadY, this.floor - minSpan);
+      }
+      if (F.vy < H.vy) F.vy = H.vy;
+    }
     if (F.y >= this.floor) { if (F.vy > 500) this.events.push('land'); F.y = this.floor; F.vy = 0; }
   }
   get touch() { return clamp(1 - (this.floor - this.F.y) / 70, 0, 1); }                     // 脚挨着地 = 1，离地 70 以上 = 0，中间慢慢过渡
@@ -250,6 +261,19 @@ export class Body {
     F.vx -= (a * ux + F.vx * (calm ? 5 : on ? ICE : .6)) * dt; if (!on) { F.vy += (G - a * uy - F.vy * 1.2) * dt; F.y += F.vy * dt; } F.x += F.vx * dt;
     H.x += H.vx * dt; H.y += H.vy * dt; this.soft(H, dt); this.soft(F, dt);
     if (F.y >= this.floor) { F.y = this.floor; F.vy = 0; }
+    if (!dim.doll) {
+      const minSpan = dim.nat * .25;
+      const headY = Math.max(this.minHeadY, H.y);
+      if (F.y < headY + minSpan) {
+        if (headY + minSpan <= this.floor) {
+          F.y = headY + minSpan;
+          if (F.vy < H.vy) F.vy = H.vy;
+        } else {
+          H.y = Math.max(this.minHeadY, F.y - minSpan);
+          if (H.vy > F.vy) H.vy = F.vy;
+        }
+      }
+    }
     if (dim.doll && this.len > dim.nat) { const l = this.len, k = dim.nat / l, vx = (H.vx + F.vx) / 2, vy = (H.vy + F.vy) / 2; F.x = H.x + (F.x - H.x) * k; F.y = Math.min(this.floor, H.y + (F.y - H.y) * k); H.vx = F.vx = vx; H.vy = F.vy = vy; }       // 甩出去也不拉长
     if (this.len < dim.nat * .6) {
       if (this.planted) {                           // 落地，压扁，坐好

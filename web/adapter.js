@@ -296,12 +296,16 @@
     const refY = draggingDown ? b.pull.y : b.F.y;
 
     // 收集当前横向命中的所有候选平台（输入框 + 左侧栏可见项目/会话行）
+    // 悬空/拎起时，平台不能高于桌宠腋下位置，避免脚被高于头部的侧栏行卡住对折
+    const platFloorMinY = b.mode === 'sit' ? minPlatY : Math.max(minPlatY, b.H.y + (b.dim?.nat ?? 180) * 0.48);
     const hits = [];
     if (avoidRect && b.F.x + half > avoidRect.x && b.F.x - half < avoidRect.x + avoidRect.w) {
-      hits.push({ y: Math.min(base, Math.max(120, avoidRect.y)), kind: 'composer' });
+      const cy = Math.min(base, Math.max(120, avoidRect.y));
+      if (cy >= platFloorMinY) hits.push({ y: cy, kind: 'composer' });
     }
+    const whipping = b.mode === 'held' && Math.hypot(b.F.vx, b.F.vy) > 850;
     for (const r of ledges) {
-      if (b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= minPlatY && r.y < base - 8) {
+      if (!whipping && b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= platFloorMinY && r.y < base - 8) {
         hits.push({ y: r.y, kind: 'sidebar' });
       }
     }

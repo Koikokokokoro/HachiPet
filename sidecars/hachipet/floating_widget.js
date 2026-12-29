@@ -1011,7 +1011,7 @@ function hachiPetFloatingWidget(baseUrl) {
     noteActivity();
     if (activePointers.has(event.pointerId)) {
       if (event.buttons === 0) { finishPointer(event, false); return; }
-      if (event.target !== dragShield) send('dispatch', [eventPayload(event, 'pointermove')]);
+      if (event.composedPath?.()[0] !== dragShield) send('dispatch', [eventPayload(event, 'pointermove')]);
       return;
     }
     if (!ready || !wantPointer || !pref.open) return;
