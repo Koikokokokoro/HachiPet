@@ -1,0 +1,25 @@
+{
+  "hachipet-session-tracker": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node sidecars/hachipet/hook_report.mjs",
+        "timeout": 3
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node sidecars/hachipet/hook_report.mjs",
+        "timeout": 3
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node sidecars/hachipet/hook_report.mjs",
+        "timeout": 3
+      }
+    ]
+  }
+}

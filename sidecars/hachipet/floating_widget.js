@@ -15,14 +15,18 @@ function hachiPetFloatingWidget(baseUrl) {
   ];
   const SKINS = [['原版', 'anime'], ['糖猫玩偶', 'tang'], ['人形', 'human']];
   const GROWS = [['不变长', 'none'], ['一点点（你走开才长）', 'little'], ['随便长', 'free']];
+  const AI_SCOPES = [['仅后台会话', 'bg'], ['全部会话', 'all'], ['关闭', 'off']];
   const SIZES = [['小只', 0.75], ['刚好', 1], ['大只', 1.4]];
   const load = (key, fallback) => {
     try { return { ...fallback, ...(JSON.parse(localStorage.getItem(key) || 'null') || {}) }; } catch { return fallback; }
   };
-  const pref = load(PREF_KEY, { open: true, muted: true, skin: 'anime', size: 1, grow: 'little', best: 0, watchAi: true });
+  const pref = load(PREF_KEY, { open: true, muted: true, skin: 'anime', size: 1, grow: 'little', best: 0, watchAi: true, aiScope: '' });
   pref.open = pref.open !== false;
   pref.muted = pref.muted !== false;
-  pref.watchAi = pref.watchAi !== false;
+  if (!AI_SCOPES.some((item) => item[1] === pref.aiScope)) {
+    pref.aiScope = pref.watchAi === false ? 'off' : 'bg';
+  }
+  pref.watchAi = pref.aiScope !== 'off';
   if (!SKINS.some((item) => item[1] === pref.skin)) pref.skin = 'anime';
   if (!SIZES.some((item) => item[1] === pref.size)) pref.size = 1;
   if (!GROWS.some((item) => item[1] === pref.grow)) pref.grow = 'little';
@@ -54,6 +58,13 @@ function hachiPetFloatingWidget(baseUrl) {
   let aiGoneTimer = 0;
   let aiClearTimer = 0;
   let aiTickTimer = 0;
+  let remoteSessions = [];
+  let watchedActive = [];
+  let lastAgentsKey = '';
+  let lastAgentsSentAt = 0;
+  let sessionFetchInFlight = false;
+  let lastPathname = '';
+  const sessionTitles = new Map();
   let mountAt = 0;
   let bootRetries = 0;
   let aliveCheckTimer = 0;
@@ -77,8 +88,10 @@ function hachiPetFloatingWidget(baseUrl) {
   host.dataset.skin = pref.skin;
   host.dataset.muted = pref.muted ? '1' : '0';
   host.dataset.open = pref.open ? '1' : '0';
-  host.dataset.watchAi = pref.watchAi ? '1' : '0';
+  host.dataset.watchAi = pref.aiScope !== 'off' ? '1' : '0';
+  host.dataset.aiScope = pref.aiScope;
   host.dataset.aiWorking = '0';
+  host.dataset.aiCount = '0';
   host.dataset.audioLocked = '0';
   host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483000;';
   const shadow = host.attachShadow({ mode: 'open' });
@@ -148,7 +161,8 @@ function hachiPetFloatingWidget(baseUrl) {
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
         open: pref.open, muted: pref.muted !== false, skin: pref.skin,
-        size: pref.size, grow: pref.grow, best: pref.best || 0, watchAi: pref.watchAi !== false
+        size: pref.size, grow: pref.grow, best: pref.best || 0,
+        watchAi: pref.aiScope !== 'off', aiScope: pref.aiScope
       }));
     } catch {}
   }
@@ -344,6 +358,13 @@ function hachiPetFloatingWidget(baseUrl) {
     const rows = [];
     const nodes = box.querySelectorAll('[data-testid="project-header"], a[href*="/c/"]');
     for (const node of nodes) {
+      const href = node.getAttribute?.('href') || '';
+      const m = href.match(/\/c\/([0-9a-f-]{20,})/i);
+      if (m) {
+        const row = node.parentElement?.parentElement || node.parentElement;
+        const txt = (row?.textContent || '').replace(/Ctrl\+\d+/gi, '').replace(/\b\d+(?:m|h|d|w|mo)\b\s*$/i, '').trim();
+        if (txt) cacheSessionTitle(m[1], txt);
+      }
       const r = node.getBoundingClientRect();
       if (!r || r.width < 80 || r.height < 16) continue;
       if (r.top < minY || r.top > maxY) continue;
@@ -385,22 +406,52 @@ function hachiPetFloatingWidget(baseUrl) {
     const m = Math.floor(s / 60);
     return `${m}:${String(s % 60).padStart(2, '0')}`;
   }
+  function currentSessionId() {
+    const m = String(location?.pathname || '').match(/\/c\/([0-9a-f-]{20,})/i);
+    return m ? m[1] : '';
+  }
+  function cacheSessionTitle(id, raw) {
+    if (!id || typeof raw !== 'string') return;
+    const clean = raw.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    if (sessionTitles.size > 200 && !sessionTitles.has(id)) {
+      const firstKey = sessionTitles.keys().next().value;
+      if (firstKey) sessionTitles.delete(firstKey);
+    }
+    sessionTitles.set(id, clean.slice(0, 32));
+  }
+  function sessionLabel(id, fallback = '') {
+    const t = (id && sessionTitles.get(id)) || fallback || 'Antigravity';
+    return t.length > 14 ? t.slice(0, 13) + '…' : t;
+  }
+  function navigateToSession(id) {
+    if (!id) return;
+    const link = document.querySelector(`a[href*="/c/${id}"]`);
+    if (link && typeof link.click === 'function') { link.click(); return; }
+    try { location.href = '/c/' + encodeURIComponent(id); } catch {}
+  }
   function refreshChipStatus() {
+    const nowSec = Date.now() / 1000;
+    const active = watchedActive;
     if (!pref.open) {
       chipLabel.textContent = '唤出桌宠';
       chip.title = '哈基米 · 单击开菜单 / 双击出来';
-    } else if (aiTurn && ready && pref.watchAi) {
-      const elapsed = Math.max(0, Date.now() / 1000 - aiTurn.start);
-      const clock = fmtElapsed(elapsed);
-      chipLabel.textContent = `哈基米 ${clock}`;
-      chip.title = `哈基米 · Antigravity 干活中 ${clock}（满 45 秒自动起身，单击开菜单）`;
+    } else if (active.length && ready && pref.aiScope !== 'off') {
+      const longest = active[0];
+      const clock = fmtElapsed(nowSec - longest.start);
+      const tag = pref.aiScope === 'bg' ? '后台' : '哈基米';
+      chipLabel.textContent = active.length > 1 ? `${tag} ${active.length}个 ${clock}` : `${tag} ${clock}`;
+      const lines = active.slice(0, 5).map((s) => `• ${s.who}（${fmtElapsed(nowSec - s.start)}）`);
+      chip.title = `哈基米 · ${active.length} 个${pref.aiScope === 'bg' ? '后台' : ''}会话干活中（满 45 秒自动起身，单击菜单可跳转）：\n${lines.join('\n')}`;
     } else {
       chipLabel.textContent = '哈基米';
-      chip.title = '哈基米 · 单击开菜单 / 双击躲起来';
+      chip.title = pref.aiScope === 'bg'
+        ? '哈基米 · 正在监视后台会话（单击开菜单 / 双击躲起来）'
+        : '哈基米 · 单击开菜单 / 双击躲起来';
     }
     dot.classList.toggle('off', !ready);
-    dot.classList.toggle('busy', Boolean(ready && aiTurn && pref.watchAi));
-    // 宽度变化时（如 "哈基米" <-> "哈基米 0:32"）即时贴齐顶栏右锚点
+    dot.classList.toggle('busy', Boolean(ready && active.length && pref.aiScope !== 'off'));
+    // 宽度变化时（如 "哈基米" <-> "后台 2个 1:32"）即时贴齐顶栏右锚点
     if (chipInTitlebar) {
       const titleAnchor = document.querySelector('[data-testid="titlebar-more-actions"], [data-testid="toggle-overview-panel"], [data-testid="toggle-aux-sidebar"]');
       const ar = titleAnchor?.getBoundingClientRect?.();
@@ -419,38 +470,152 @@ function hachiPetFloatingWidget(baseUrl) {
     aiClearTimer = 0;
     clearInterval(aiTickTimer);
     aiTickTimer = 0;
-    if (aiTurn) {
-      aiTurn = null;
-      send('stopAgents', ['Antigravity']);
-    }
+    aiTurn = null;
+    watchedActive = [];
+    lastAgentsKey = '';
+    send('stopAgents');
     host.dataset.aiWorking = '0';
+    host.dataset.aiCount = '0';
     refreshChipStatus();
+  }
+  function notifyCancelToSidecar(id) {
+    if (!id || typeof fetch !== 'function') return;
+    try {
+      fetch(ORIGIN + '/session-cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      }).catch(() => {});
+    } catch {}
+  }
+  function pushAgentsToPet(force = false) {
+    if (!ready) return;
+    if (pref.aiScope === 'off') {
+      if (watchedActive.length || lastAgentsKey) stopAiWatch();
+      return;
+    }
+    const curId = currentSessionId();
+    if (curId && document.title) {
+      const t = document.title.split(' - ')[0].trim();
+      if (t && t !== 'Antigravity') cacheSessionTitle(curId, t);
+    }
+    const nowSec = Date.now() / 1000;
+    const merged = new Map();
+    for (const s of remoteSessions) {
+      if (!s || !s.id || s.canceled) continue;
+      if (pref.aiScope === 'bg' && curId && s.id === curId) continue;
+      const entry = {
+        id: s.id,
+        who: sessionLabel(s.id, s.label),
+        start: Number(s.start) || nowSec,
+        working: s.working === null ? null : Boolean(s.working)
+      };
+      if (entry.working === false && Number.isFinite(Number(s.end))) entry.end = Number(s.end);
+      merged.set(s.id, entry);
+    }
+    // 当前窗口 DOM 停止按钮作为「全部会话」模式的前台即时兜底（无需等待重启加载 hooks.json）
+    if (pref.aiScope === 'all' && aiTurn && !aiTurn.canceled) {
+      const localId = curId || aiTurn.id;
+      if (!merged.has(localId)) {
+        merged.set(localId, {
+          id: localId,
+          who: sessionLabel(curId, '当前窗口'),
+          start: aiTurn.start,
+          working: true
+        });
+      }
+    }
+
+    const list = [...merged.values()];
+    const active = list
+      .filter((item) => item.working === true)
+      .sort((a, b) => a.start - b.start);
+    const hadActive = watchedActive.length > 0;
+    const hasCompletion = list.some((item) => item.working === false);
+    watchedActive = active;
+
+    host.dataset.aiWorking = active.length ? '1' : '0';
+    host.dataset.aiCount = String(active.length);
+    if (active.length && !aiTickTimer) {
+      aiTickTimer = setInterval(() => {
+        if (!disposed && watchedActive.length) refreshChipStatus();
+      }, 1000);
+    } else if (!active.length && aiTickTimer) {
+      clearInterval(aiTickTimer);
+      aiTickTimer = 0;
+    }
+
+    const key = list.map((a) => `${a.id}:${a.working}:${Math.round(a.start)}:${a.end ? Math.round(a.end) : ''}`).sort().join('|');
+    // 若仅因用户切入后台会话导致关注列表归零（并无完成事件），立即安静坐下，不误报喜
+    if (!active.length && !hasCompletion && hadActive && !list.length) {
+      lastAgentsKey = '';
+      lastAgentsSentAt = nowSec;
+      send('stopAgents');
+      refreshChipStatus();
+      return;
+    }
+    if (force || key !== lastAgentsKey || (active.length && nowSec - lastAgentsSentAt >= 6)) {
+      lastAgentsKey = key;
+      lastAgentsSentAt = nowSec;
+      send('agents', [list]);
+    }
+    refreshChipStatus();
+  }
+  function pollSidecarSessions(force = false) {
+    if (disposed || !ready || pref.aiScope === 'off' || typeof fetch !== 'function' || sessionFetchInFlight) return;
+    sessionFetchInFlight = true;
+    fetch(ORIGIN + '/sessions', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (disposed || !data || !Array.isArray(data.sessions)) return;
+        remoteSessions = data.sessions;
+        pushAgentsToPet(force);
+      })
+      .catch(() => {})
+      .finally(() => { sessionFetchInFlight = false; });
   }
   function finalizeAiTurn(done, endSec) {
     if (aiTurn !== done) return;
     aiTurn = null;
-    clearInterval(aiTickTimer);
-    aiTickTimer = 0;
-    host.dataset.aiWorking = '0';
-    refreshChipStatus();
+    const curId = currentSessionId();
     if (done.canceled) {
-      send('stopAgents', ['Antigravity']);
-    } else {
-      send('agents', [[{ id: done.id, who: 'Antigravity', start: done.start, working: false, end: endSec }]]);
+      if (curId) notifyCancelToSidecar(curId);
+      if (pref.aiScope === 'all') {
+        remoteSessions = remoteSessions.filter((s) => s.id !== curId);
+        pushAgentsToPet(true);
+      }
+      return;
+    }
+    if (pref.aiScope === 'all' && !remoteSessions.some((s) => s.id === curId && s.working === false)) {
+      const localId = curId || done.id;
+      send('agents', [[
+        ...remoteSessions
+          .filter((s) => s && s.id && !s.canceled && s.id !== localId)
+          .map((s) => ({ id: s.id, who: sessionLabel(s.id, s.label), start: s.start, working: s.working, ...(s.working === false && s.end ? { end: s.end } : {}) })),
+        { id: localId, who: sessionLabel(curId, '当前窗口'), start: done.start, working: false, end: endSec }
+      ]]);
       clearTimeout(aiClearTimer);
       aiClearTimer = setTimeout(() => {
         aiClearTimer = 0;
-        if (!disposed && ready && !aiTurn) send('agents', [[]]);
+        if (!disposed && ready) pushAgentsToPet(true);
       }, 1200);
+    } else {
+      pushAgentsToPet(true);
     }
   }
-  // 免口令、按当前窗口隔离的「陪我等 AI」：只观察本窗口 composer 的停止按钮，不读任何聊天内容。
-  // 增加 2 秒消失防抖，避免 React 步骤切换时瞬间卸载停止按钮把 45 秒计时清零。
+  // 后台优先 + 复数会话追踪：
+  // 1) 从 Sidecar `/sessions` 拉取所有会话（由插件内置 hooks.json 上报，含后台与并行多会话）；
+  // 2) 结合当前窗口 URL `/c/<id>` 自动区分前台焦点与后台会话（默认仅关注后台会话）；
+  // 3) 观察当前窗口 composer 停止按钮，用于实时捕获手动取消及「全部会话」模式的前台兜底。
   function syncAiState(forceHeartbeat = false) {
-    if (!ready || !pref.watchAi) {
-      if (aiTurn) stopAiWatch();
+    if (!ready || pref.aiScope === 'off') {
+      if (watchedActive.length || aiTurn) stopAiWatch();
       return;
     }
+    const pathNow = String(location?.pathname || '');
+    const pathChanged = pathNow !== lastPathname;
+    if (pathChanged) lastPathname = pathNow;
+
     const el = observedComposer?.isConnected ? observedComposer : findComposer();
     if (el) ensureComposerObservers(el);
     const cancelBtn = el?.querySelector?.('button[data-testid="input-cancel-button"], button.agy-stop-button') || null;
@@ -461,17 +626,7 @@ function hachiPetFloatingWidget(baseUrl) {
       aiClearTimer = 0;
       if (!aiTurn) {
         aiTurn = { id: 'agy-' + (++aiSeq), start: nowSec, canceled: false, lastSent: 0 };
-        clearInterval(aiTickTimer);
-        aiTickTimer = setInterval(() => {
-          if (!disposed && aiTurn) refreshChipStatus();
-        }, 1000);
       }
-      if (forceHeartbeat || !aiTurn.lastSent || nowSec - aiTurn.lastSent >= 6) {
-        aiTurn.lastSent = nowSec;
-        send('agents', [[{ id: aiTurn.id, who: 'Antigravity', start: aiTurn.start, working: true }]]);
-      }
-      host.dataset.aiWorking = '1';
-      refreshChipStatus();
     } else if (aiTurn && !aiGoneTimer) {
       const targetTurn = aiTurn;
       const seenGoneAt = nowSec;
@@ -485,6 +640,8 @@ function hachiPetFloatingWidget(baseUrl) {
         finalizeAiTurn(targetTurn, seenGoneAt);
       }, delay);
     }
+    pushAgentsToPet(forceHeartbeat || pathChanged);
+    pollSidecarSessions(forceHeartbeat || pathChanged);
   }
   function noteActivity() {
     lastActivityAt = Date.now();
@@ -557,9 +714,10 @@ function hachiPetFloatingWidget(baseUrl) {
     chip.style.left = chipView.x + 'px'; chip.style.top = chipView.y + 'px';
     chip.classList.toggle('dark', dark()); menu.classList.toggle('dark', dark());
     dot.classList.toggle('off', !ready);
-    dot.classList.toggle('busy', Boolean(ready && aiTurn && pref.watchAi));
+    dot.classList.toggle('busy', Boolean(ready && watchedActive.length && pref.aiScope !== 'off'));
     host.dataset.open = pref.open ? '1' : '0';
-    host.dataset.watchAi = pref.watchAi ? '1' : '0';
+    host.dataset.watchAi = pref.aiScope !== 'off' ? '1' : '0';
+    host.dataset.aiScope = pref.aiScope;
     host.dataset.chipDock = chipInTitlebar ? 'titlebar' : 'bottom-left';
     host.dataset.stageX = '0'; host.dataset.stageY = '0';
     host.dataset.stageW = String(W); host.dataset.stageH = String(H);
@@ -599,7 +757,8 @@ function hachiPetFloatingWidget(baseUrl) {
     button.addEventListener('click', () => {
       closeMenu();
       if (method === '$toggle') toggleOpen();
-      else if (method === '$watchAi') toggleWatchAi();
+      else if (method === '$aiScope') setAiScope(args[0]);
+      else if (method === '$jumpSession') navigateToSession(args[0]);
       else {
         if (pref.open && !document.hidden) send('visibility', [true]);
         send(method, args);
@@ -610,6 +769,14 @@ function hachiPetFloatingWidget(baseUrl) {
   }
   function openMenu(x, y, anchorBottom = false) {
     menu.replaceChildren();
+    if (watchedActive.length && pref.aiScope !== 'off') {
+      const nowSec = Date.now() / 1000;
+      section(pref.aiScope === 'bg' ? `进行中的后台会话（${watchedActive.length}）` : `进行中的会话（${watchedActive.length}）`);
+      for (const s of watchedActive.slice(0, 5)) {
+        item(`${s.who} · ${fmtElapsed(nowSec - s.start)}`, '$jumpSession', [s.id], { testId: 'jump-' + s.id.slice(0, 8) });
+      }
+      separator();
+    }
     section('小动作');
     for (const [text, id] of ACTIONS) {
       item(text, 'act', id ? [id] : [], { disabled: !ready || (id ? !state.acts?.includes(id) : !state.acts?.length), testId: id ? 'act-' + id : 'act-any' });
@@ -617,7 +784,10 @@ function hachiPetFloatingWidget(baseUrl) {
     separator();
     item(state.toy ? '收起逗猫棒' : '拿出逗猫棒', 'toy', [!state.toy], { disabled: !ready, testId: 'toy' });
     item('快进看她变长', 'demo', [], { disabled: !ready || state.long === false, testId: 'demo' });
-    item('陪我等 AI（当前窗口）', '$watchAi', [], { checked: pref.watchAi, disabled: !ready, testId: 'watch-ai' });
+    section('陪我等 AI');
+    for (const [text, id] of AI_SCOPES) {
+      item(text, '$aiScope', [id], { checked: pref.aiScope === id, disabled: !ready, testId: 'ai-scope-' + id });
+    }
     section('长度');
     for (const [text, id] of GROWS) item(text, 'grow', [id], { checked: state.grow === id, disabled: !ready || state.long === false, testId: 'grow-' + id });
     separator();
@@ -819,11 +989,13 @@ function hachiPetFloatingWidget(baseUrl) {
     layout();
     if (pref.open && !document.hidden) checkAlive(450);
   }
-  function toggleWatchAi() {
-    pref.watchAi = !pref.watchAi;
+  function setAiScope(scope) {
+    if (!AI_SCOPES.some((item) => item[1] === scope)) return;
+    pref.aiScope = scope;
+    pref.watchAi = scope !== 'off';
     savePref();
-    if (pref.watchAi) syncAiState(true);
-    else stopAiWatch();
+    if (pref.aiScope === 'off') stopAiWatch();
+    else syncAiState(true);
     layout();
   }
 
@@ -862,16 +1034,20 @@ function hachiPetFloatingWidget(baseUrl) {
   }
   function onDocumentPointer(event) {
     noteActivity();
-    if (aiTurn && event.target?.closest?.('button[data-testid="input-cancel-button"], button.agy-stop-button')) {
-      aiTurn.canceled = true;
+    if (event.target?.closest?.('button[data-testid="input-cancel-button"], button.agy-stop-button')) {
+      if (aiTurn) aiTurn.canceled = true;
+      const curId = currentSessionId();
+      if (curId) notifyCancelToSidecar(curId);
     }
     if (menuVisible && !event.composedPath().includes(host)) closeMenu();
   }
   function onResize() { closeMenu(); layout(); syncAvoid(true); syncLedges(true); }
   function onKey(event) {
     noteActivity();
-    if (aiTurn && (event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'd') {
-      aiTurn.canceled = true;
+    if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'd') {
+      if (aiTurn) aiTurn.canceled = true;
+      const curId = currentSessionId();
+      if (curId) notifyCancelToSidecar(curId);
     }
     if (event.key === 'Escape') closeMenu();
   }
@@ -893,15 +1069,19 @@ function hachiPetFloatingWidget(baseUrl) {
       const next = JSON.parse(event.newValue);
       if (!next || typeof next !== 'object') return;
       const prevOpen = pref.open;
-      const prevWatchAi = pref.watchAi;
+      const prevScope = pref.aiScope;
       const nextSkin = SKINS.some((item) => item[1] === next.skin) ? next.skin : pref.skin;
       const nextSize = SIZES.some((item) => item[1] === Number(next.size)) ? Number(next.size) : pref.size;
       const nextGrow = GROWS.some((item) => item[1] === next.grow) ? next.grow : pref.grow;
       const nextMuted = next.muted !== false;
       const nextBest = Number.isFinite(Number(next.best)) ? Math.max(0, Number(next.best)) : pref.best;
+      const nextScope = AI_SCOPES.some((item) => item[1] === next.aiScope)
+        ? next.aiScope
+        : (next.watchAi === false ? 'off' : 'bg');
       pref.open = next.open !== false;
       pref.muted = nextMuted;
-      pref.watchAi = next.watchAi !== false;
+      pref.aiScope = nextScope;
+      pref.watchAi = nextScope !== 'off';
       pref.skin = nextSkin;
       pref.size = nextSize;
       pref.grow = nextGrow;
@@ -913,8 +1093,8 @@ function hachiPetFloatingWidget(baseUrl) {
         if (nextGrow !== state.grow) send('grow', [nextGrow]);
         if (nextBest > 0) send('best', [nextBest]);
         if (pref.open !== prevOpen) send('manual', [!pref.open]);
-        if (pref.watchAi !== prevWatchAi) {
-          if (pref.watchAi) syncAiState(true); else stopAiWatch();
+        if (pref.aiScope !== prevScope) {
+          if (pref.aiScope === 'off') stopAiWatch(); else syncAiState(true);
         }
       }
       layout();

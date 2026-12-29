@@ -8,7 +8,7 @@
 <h2 align="center">HachiPet for Antigravity · 哈基米桌宠（IDE 内嵌插件版）</h2>
 
 <p align="center">
-  <strong>把 <a href="https://github.com/Hajimi0721owo/HachiPet">HachiPet v0.4.0</a> 直接嵌进 Antigravity 工作区：拎一下长一截、跳上输入框与左侧项目栏、免 Hooks 陪你等当前窗口 AI 干活。</strong>
+  <strong>把 <a href="https://github.com/Hajimi0721owo/HachiPet">HachiPet v0.4.0</a> 直接嵌进 Antigravity 工作区：拎一下长一截、跳上输入框与左侧项目栏、默认专注监视后台复数会话干活。</strong>
 </p>
 
 <p align="center">
@@ -53,9 +53,10 @@ git clone https://github.com/Koikokokokoro/HachiPet.git ~/.gemini/config/plugins
 - **窗口边界防裁切与出窗方向投影**：
   - 使用 2D 完整顶点包围盒渲染，在输入框上跳跃或高处活动不会裁切头顶与发髻。
   - 拖拽时限制身体留在窗口内；鼠标拖出真实窗口边界后按锚点→鼠标方向射线投影贴边，不再出现靠近边缘即失效的问题；拖拽期间启用全屏 `no-drag` 护盾防止误触系统标题栏拖拽。
-- **免 Hooks、按窗口隔离的「陪我等 AI（当前窗口）」**：
-  - 不写入全局 Hooks、不扫描聊天日志、不读取对话内容，仅观察**当前窗口**输入框的停止按钮出现/消失（带 2 秒消失防抖与手动取消识别，避免步骤切换误清计时或手动取消误报喜）。
-  - AI 干活期间顶栏胶囊亮粉色呼吸点并显示实时计时（如 `哈基米 0:46`），满 45 秒遵循原版规则自动起身敲电脑并亮起 `Antigravity 在干活` 状态牌；同时上报窗口空闲时长以触发「一点点（离开才长）」与人形偷懒彩蛋。
+- **后台优先 + 复数会话追踪（插件自包含 `hooks.json`）**：
+  - 使用插件目录自带的 `hooks.json`（不改用户全局 `~/.gemini/config/hooks.json`，禁用插件即自动失效），仅转发匿名生命周期事件（`PreInvocation` / `PostInvocation` / `Stop`）给本地 Sidecar，不读对话内容，自动过滤内部子代理（`conversationId !== rootConversationId`）。
+  - 菜单提供三档切换：**`仅后台会话`（默认） / `全部会话` / `关闭`**。默认自动排除当前正在看的焦点会话，只在后台有长任务运行时亮粉色呼吸点并计时（如 `后台 2个 0:58`），切入该会话时自动退出监视；多会话并行时各自独立计时，单任务先完成时气泡明确报出对应项目/会话名（如 `alpha-backend 干完啦！· 还有 1 个在忙`）。
+  - 后台有会话运行时，菜单顶部自动列出 **「进行中的后台会话」** 及各自耗时，**单击即可一键跳转到对应会话**。
 - **跨源 iframe 生命周期与重启自愈**：
   - 主窗口真实可见性同步到 iframe（窗口隐藏/最小化时彻底 0 FPS 省电，切回前台立即恢复）。
   - 内置 `rAF` 停滞看门狗、按需合成层无感唤醒与 WebGL 上下文丢失重载，解决 Electron 重启后偶发「能右键开菜单但操作无响应」的问题。
@@ -84,7 +85,7 @@ git clone https://github.com/Koikokokokoro/HachiPet.git ~/.gemini/config/plugins
 | --- | --- | --- |
 | **运行范围** | Windows / macOS 全局桌面窗口 | 嵌入 Antigravity 工作区窗口内 |
 | **进程形态** | 原生 EXE / APP（WebView2 / WKWebView） | 单个零依赖 Node.js Sidecar + CDP 注入 |
-| **等 AI 机制** | 配置全局 CLI Hooks + 本地配对 | 零 Hooks、纯当前窗口停止按钮 DOM 观察（按窗口隔离） |
+| **等 AI 机制** | 配置全局 CLI Hooks + 本地配对 | 插件自包含 `hooks.json` + Sidecar 汇总，默认**仅监视后台会话**，支持复数会话与菜单一键跳转 |
 | **工作区交互** | 屏幕底部与屏幕边缘 | 额外支持输入框与左侧项目/会话栏多级单向平台 + 滚轮跟滚 |
 | **音频解锁** | 原生宿主自动允许 | 默认静音；开启「出声」若被 Chromium 挂起，点击左上角提示按钮即可解锁 |
 

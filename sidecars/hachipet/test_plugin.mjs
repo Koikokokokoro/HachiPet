@@ -108,3 +108,59 @@ test('HEAD, missing files and traversal are handled', async () => {
   assert.equal((await fetch(base + '/%00')).status, 400);
   assert.equal((await fetch(base + '/health', { method: 'POST' })).status, 405);
 });
+
+test('hook_report and /sessions track multi-session runs, filter subagents, and handle cancel', async () => {
+  const hooksJson = JSON.parse(await readFile(join(here, '..', '..', 'hooks.json'), 'utf8'));
+  assert.ok(hooksJson['hachipet-session-tracker']?.PreInvocation?.length);
+  assert.ok(hooksJson['hachipet-session-tracker']?.PostInvocation?.length);
+  assert.ok(hooksJson['hachipet-session-tracker']?.Stop?.length);
+
+  // Reject unauthenticated direct POST /hook
+  assert.equal((await fetch(base + '/hook', { method: 'POST', body: '{}' })).status, 403);
+
+  async function runHook(payload) {
+    const proc = spawn(process.execPath, [join(here, 'hook_report.mjs')], {
+      cwd: join(here, '..', '..'),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, PLUGIN_DATA: dataDir }
+    });
+    let out = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (c) => { out += c; });
+    proc.stdin.end(JSON.stringify(payload));
+    const [code] = await once(proc, 'exit');
+    assert.equal(code, 0, 'hook_report exits 0');
+    return JSON.parse(out.trim());
+  }
+
+  const s1 = '11111111-1111-4111-8111-111111111111';
+  const s2 = '22222222-2222-4222-8222-222222222222';
+  const sub = '33333333-3333-4333-8333-333333333333';
+
+  // 1) Start two top-level sessions + one child subagent
+  assert.deepEqual(await runHook({ hookEventName: 'PreInvocation', conversationId: s1, rootConversationId: s1, cwd: 'E:\\projects\\alpha-app', invocationNum: 0 }), {});
+  assert.deepEqual(await runHook({ hookEventName: 'PreInvocation', conversationId: s2, rootConversationId: s2, cwd: 'E:\\projects\\beta-svc', invocationNum: 0 }), {});
+  assert.deepEqual(await runHook({ hookEventName: 'PreInvocation', conversationId: sub, rootConversationId: s1, cwd: 'E:\\projects\\alpha-app', invocationNum: 0 }), {});
+
+  const res1 = await fetch(base + '/sessions', { headers: { Origin: 'http://127.0.0.1:4148' } });
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get('access-control-allow-origin'), 'http://127.0.0.1:4148');
+  const snap1 = await res1.json();
+  assert.equal(snap1.sessions.length, 2, 'subagent must be filtered out');
+  assert.equal(snap1.sessions.find((x) => x.id === s1)?.label, 'alpha-app');
+  assert.equal(snap1.sessions.find((x) => x.id === s2)?.label, 'beta-svc');
+
+  // 2) Stop s1 normally, cancel s2
+  const stop1 = await runHook({ hookEventName: 'Stop', conversationId: s1, rootConversationId: s1, fullyIdle: true, continuationActive: false, terminationReason: 'NO_TOOL_CALL', error: '' });
+  assert.deepEqual(stop1, { decision: '' });
+  await runHook({ hookEventName: 'Stop', conversationId: s2, rootConversationId: s2, fullyIdle: true, continuationActive: false, terminationReason: 'USER_CANCELED', error: '' });
+
+  const snap2 = await (await fetch(base + '/sessions')).json();
+  const item1 = snap2.sessions.find((x) => x.id === s1);
+  const item2 = snap2.sessions.find((x) => x.id === s2);
+  assert.equal(item1?.working, false);
+  assert.equal(item1?.canceled, false);
+  assert.equal(item2?.working, false);
+  assert.equal(item2?.canceled, true);
+});
