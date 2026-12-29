@@ -85,6 +85,7 @@ function request(kind, play, report = false) {
 }
 
 function stateChanged() {
+  sound.onchange?.(ctx.state);
   if (ctx.state !== 'running') {
     cancel();
     return;

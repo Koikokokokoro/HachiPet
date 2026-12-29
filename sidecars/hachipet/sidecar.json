@@ -1,0 +1,11 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "HachiPet Floating Pet",
+  "description": "HachiPet transparent floating overlay with local resources and no AI hooks.",
+  "has_web_ui": false,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  }
+}

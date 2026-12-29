@@ -20,12 +20,37 @@ export class Body {
     this.q = 1; this.qv = 0; this.shear = 0; this.tilt = 0; this.jelly = 0; this.jt = 0;
     this.hold = 0; this.sv = 0; this.dent = 0; this.thrown = false; this.pull = null; this.aim = null; this.grow = this.act = null; this.events = [];
   }
-  setWorld(w, floor) { this.w = w; this.floor = floor; this.F.x = clamp(this.F.x || this.wall(w), 80, w - 80); if (this.mode === 'sit') this.F.y = floor; }
-  wall(x = this.F.x) { const s = this.dim.side ?? 80; return x > this.w / 2 ? this.w - s : s; }   // 离 x 近的那边屏幕边
+  setWorld(w, floor) { this.w = w; this.floor = floor; const p = this.padX; this.F.x = clamp(this.F.x || this.wall(w), p, Math.max(p, w - p)); if (this.mode === 'sit') this.F.y = floor; }
+  wall(x = this.F.x) { const s = Math.max(this.padX, this.dim.side ?? 80); return x > this.w / 2 ? this.w - s : s; }   // 离 x 近的那边屏幕边
   get len() { return Math.hypot(this.F.x - this.H.x, this.F.y - this.H.y); }
   get size() { return this.act ? this.act.L : this.grow ? this.grow.L : this.len; }
   get planted() { return this.F.y >= this.floor - .5; }
   get edge() { return this.dim.sitH * .5; }          // 坐着时离屏幕边这么近，身子就贴上了
+  get padX() { return Math.min((this.w || 320) * .45, Math.max(40, this.edge, this.dim.side ?? 40)); }
+  get heldPadX() { return Math.min((this.w || 320) * .45, Math.max(this.padX + 28, (this.dim.head ?? 60) * .95)); }
+  get minHeadY() { return Math.min(Math.max(20, this.floor - 24), Math.max(24, (this.dim.head ?? 60) + 18)); }
+  get minSitFootY() { return Math.min(this.floor, Math.max(20, this.dim.sitH + 8)); }
+  // 鼠标在窗口内（含靠近左右/顶边）时正常 1:1 跟随并仅限制头部不出界；
+  // 只有鼠标真正移出真实窗口 [0, w] x [0, floor] 时，才沿锚点→鼠标方向投影到窗口边界，避免靠近边缘就 t=0 失效。
+  mapIntoWindow(tx, ty, ax = this.F.x, ay = this.F.y) {
+    const minX = this.heldPadX, maxX = Math.max(minX, this.w - minX);
+    const minY = this.minHeadY, maxY = Math.max(minY, this.floor);
+    const winW = Math.max(2, this.w), winH = Math.max(2, this.floor);
+    let wx = tx, wy = ty;
+    if (tx < 0 || tx > winW || ty < 0 || ty > winH) {
+      const sx = clamp(ax, 1, winW - 1), sy = clamp(ay, 1, winH - 1);
+      const dx = tx - sx, dy = ty - sy;
+      let t = 1;
+      if (dx < -1e-6) t = Math.min(t, (0 - sx) / dx);
+      else if (dx > 1e-6) t = Math.min(t, (winW - sx) / dx);
+      if (dy < -1e-6) t = Math.min(t, (0 - sy) / dy);
+      else if (dy > 1e-6) t = Math.min(t, (winH - sy) / dy);
+      t = clamp(t, 0, 1);
+      wx = sx + dx * t;
+      wy = sy + dy * t;
+    }
+    return [clamp(wx, minX, maxX), clamp(wy, minY, maxY)];
+  }
   get sliding() { return this.mode === 'sit' && this.planted && Math.abs(this.F.vx) > 1; }
   get wobbly() { return this.sliding || Math.abs(this.shear) > .004 || Math.abs(this.sv) > .02; }
 
@@ -90,7 +115,18 @@ export class Body {
     this.jt += dt; this.jelly *= Math.exp(-3.2 * dt);
     const lean = this.mode === 'sit' || this.mode === 'grow' || this.mode === 'act' ? 0 : this.dim.doll ? clamp(Math.atan2(F.x - H.x, F.y - H.y) * .5, -.5, .5) : clamp(-H.vx * .00035, -.4, .4);
     this.tilt += (lean - this.tilt) * (1 - Math.exp(-10 * dt));
-    F.x = clamp(F.x, 40, this.w - 40);
+    const px = this.padX, maxX = Math.max(px, this.w - px), minY = this.minHeadY;
+    if (F.x < px) { F.x = px; if (F.vx < 0) F.vx = 0; }
+    else if (F.x > maxX) { F.x = maxX; if (F.vx > 0) F.vx = 0; }
+    if (this.mode === 'sit') {
+      if (F.y < this.minSitFootY) { F.y = this.minSitFootY; if (F.vy < 0) F.vy = 0; }
+    } else if (this.mode !== 'grow' && this.mode !== 'act') {
+      const hpx = this.heldPadX, hMaxX = Math.max(hpx, this.w - hpx);
+      if (H.x < hpx) { H.x = hpx; if (H.vx < 0) H.vx = 0; }
+      else if (H.x > hMaxX) { H.x = hMaxX; if (H.vx > 0) H.vx = 0; }
+      if (H.y < minY) { H.y = minY; if (H.vy < 0) H.vy = 0; }
+      if (F.y < minY) { F.y = minY; if (F.vy < 0) F.vy = 0; }
+    }
   }
 
   stepGrow(dt) {
@@ -124,7 +160,8 @@ export class Body {
       if (Math.hypot(dx, dy) > 5) this.pull.slip = true;                                    // 点一下手会抖，抖这么点不算拖
       const p = dy / S - Math.min(.4, Math.abs(dx) / S * .12);                              // 横着拖得远，手难免往上飘，多让一点
       target = 1 + clamp(p, -.25, .42) * .8; if (p > .42) return this.pop();
-      const to = clamp(this.pull.at + (this.pull.slip ? dx : 0), 40, this.w - 40);
+      const px = this.padX;
+      const to = clamp(this.pull.at + (this.pull.slip ? dx : 0), px, Math.max(px, this.w - px));
       F.vx += ((to - F.x) * HAUL - F.vx * 34) * dt; F.x += F.vx * dt;
     } else if (free && F.vx) this.coast(dt);
     target += this.dent * .3;
@@ -159,8 +196,9 @@ export class Body {
   stepHeld(dt) {
     if (this.dim.doll) return this.stepDangle(dt);
     const { H, F, dim } = this, ox = H.x, oy = H.y, f = 1 - Math.exp(-26 * dt);
-    H.x += (this.pull.x - H.x) * f;
-    H.y += (Math.min(this.pull.y, this.floor - dim.nat * .55) - H.y) * f;
+    const [tx, ty] = this.mapIntoWindow(this.pull.x, this.pull.y, F.x, F.y);
+    H.x += (tx - H.x) * f;
+    H.y += (Math.min(ty, this.floor - dim.nat * .55) - H.y) * f;
     H.vx += ((H.x - ox) / dt - H.vx) * .1; H.vy += ((H.y - oy) / dt - H.vy) * .1;
     const dx = H.x - F.x, dy = H.y - F.y, L = Math.hypot(dx, dy) || 1, ext = L - dim.nat * SHORT, ux = dx / L, uy = dy / L, g = this.touch;
     const back = Math.max(0, (F.vx - H.vx) * ux + (F.vy - H.vy) * uy);                      // 正在往回缩：只在这时候刹一点，回弹才顺
@@ -175,7 +213,8 @@ export class Body {
   // 不变长的（人形）：像拎着布偶，腿脚在手下面荡（一根不会伸长的摆）；手放低了就站着、蹲着
   stepDangle(dt) {
     const { H, F, dim } = this, ox = H.x, oy = H.y, f = 1 - Math.exp(-26 * dt), R = dim.nat, air = !this.planted;
-    H.x += (this.pull.x - H.x) * f; H.y += (Math.min(this.pull.y, this.floor - R * .55) - H.y) * f;
+    const [tx, ty] = this.mapIntoWindow(this.pull.x, this.pull.y, F.x, F.y);
+    H.x += (tx - H.x) * f; H.y += (Math.min(ty, this.floor - R * .55) - H.y) * f;
     const hx = (H.x - ox) / dt, hy = (H.y - oy) / dt, d = this.dangle ??= { a: Math.atan2(F.x - H.x, F.y - H.y), w: 0, hx, hy };
     d.w += (-G * Math.sin(d.a) * dt - (hx - d.hx) * Math.cos(d.a) + (hy - d.hy) * Math.sin(d.a)) / R; d.w *= Math.exp(-2.4 * dt); d.hx = hx; d.hy = hy;
     d.a += d.w * dt; if (Math.abs(d.a) > 1.1) { d.a = 1.1 * Math.sign(d.a); d.w = 0; }

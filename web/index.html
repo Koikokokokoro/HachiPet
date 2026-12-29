@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><title>哈基米桌宠</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' pet://app; style-src 'unsafe-inline'; connect-src 'self' pet://app; img-src 'self' pet://app; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;user-select:none;-webkit-user-select:none;cursor:default}
 body.preview{background:linear-gradient(#dfeaff,#fdeff7)}
@@ -17,4 +17,4 @@ canvas{position:absolute;left:0;top:0;transform-origin:0 0;transition:opacity .2
 </style>
 <canvas id="c"></canvas><div id="tag" class="pill"></div>
 <div id="say" class="pill"><strong></strong><span></span><i></i></div>
-<script type="module" src="pet.js"></script></html>
+<script src="adapter.js"></script><script type="module" src="pet.js"></script></html>

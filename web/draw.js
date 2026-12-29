@@ -64,8 +64,10 @@ export function sitRows(b, cfg, s, time, lean = 0) {
 }
 
 export function shadowRows(b, wide, up = 0) {
-  const lift = b.act ? 0 : Math.max(0, b.floor - b.F.y) + up, W = wide * (1 - Math.min(.6, lift / 500)), H = W * .13;
-  const x = b.act ? b.act.mid : b.F.x, y = b.floor - 1;
+  // 地面高低切换（窗口底 ↔ 输入框上沿）时影子平滑过渡，不瞬间跳一段。
+  const ground = Number.isFinite(b.shadowFloor) ? b.shadowFloor : b.floor;
+  const lift = b.act ? 0 : Math.max(0, ground - b.F.y) + up, W = wide * (1 - Math.min(.6, lift / 500)), H = W * .13;
+  const x = b.act ? b.act.mid : b.F.x, y = ground - 1;
   return [[[x - W / 2, y - H / 2, 0, 0], [x + W / 2, y - H / 2, 1, 0]], [[x - W / 2, y + H / 2, 0, 1], [x + W / 2, y + H / 2, 1, 1]]];
 }
 

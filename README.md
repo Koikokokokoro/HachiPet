@@ -7,6 +7,8 @@
 
 <h3 align="center">HachiPet · 哈基米桌宠</h3>
 
+> **Antigravity IDE 内嵌插件版 Fork**：本仓库在原版 HachiPet v0.4.0 基础上新增了零依赖 Node Sidecar + CDP 悬浮插件外壳（无需外部桌宠窗口、无需安装 Hooks，支持输入框与左侧项目/会话栏单向跳台、满帧滚轮跟随与当前窗口 AI 任务监测）。详见 [ANTIGRAVITY_PLUGIN.md](ANTIGRAVITY_PLUGIN.md)。
+
 <p align="center"><strong>拎一下，长一截。松开手，她又弹回一小团。</strong><br>平时能趴着打盹，也能抱住大肥鱼。有 AI 在干活时，还能请她在墙边敲电脑。</p>
 
 <p align="center">
