@@ -53,6 +53,10 @@ function hachiPetFloatingWidget(baseUrl) {
   let composerResizeObs = null;
   let composerMutObs = null;
   let sidebarMutObs = null;
+  let bodyMutObs = null;
+  const floatHostObservers = new Map();
+  const floatNodeIds = new WeakMap();
+  let floatNodeSeq = 0;
   let aiSeq = 0;
   let aiTurn = null;
   let aiGoneTimer = 0;
@@ -93,7 +97,7 @@ function hachiPetFloatingWidget(baseUrl) {
   host.dataset.aiWorking = '0';
   host.dataset.aiCount = '0';
   host.dataset.audioLocked = '0';
-  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483000;';
+  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483100;';
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = `
@@ -383,10 +387,132 @@ function hachiPetFloatingWidget(baseUrl) {
     }
     return dedup;
   }
+  function detachFloatObservers() {
+    try { bodyMutObs?.disconnect(); } catch {}
+    bodyMutObs = null;
+    for (const obs of floatHostObservers.values()) {
+      try { obs.disconnect(); } catch {}
+    }
+    floatHostObservers.clear();
+  }
+  function scheduleFloatSync() {
+    if (disposed || !ready || !pref.open || document.hidden || sidebarScrollRaf) return;
+    sidebarScrollRaf = requestAnimationFrame(() => {
+      sidebarScrollRaf = 0;
+      syncLedges();
+    });
+  }
+  function ensureBodyFloatObserver() {
+    if (bodyMutObs || typeof MutationObserver !== 'function' || !document.body) return;
+    bodyMutObs = new MutationObserver(() => scheduleFloatSync());
+    try { bodyMutObs.observe(document.body, { childList: true }); } catch {}
+  }
+  function getFloatNodeId(node) {
+    let id = floatNodeIds.get(node);
+    if (!id) {
+      id = 'flt-' + (++floatNodeSeq);
+      floatNodeIds.set(node, id);
+    }
+    return id;
+  }
+  function isVisibleFloatRect(el, st, r) {
+    if (!r || !st) return false;
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) <= 0.1) return false;
+    if (st.pointerEvents === 'none') return false;
+    if (r.width < 64 || r.height < 18) return false;
+    if (r.width > innerWidth * 0.85 || r.height > innerHeight * 0.85) return false;
+    if (r.top < 108 || r.top > innerHeight - 36 || r.right <= 8 || r.left >= innerWidth - 8) return false;
+    return true;
+  }
+  // 通用发现页面中的其他悬浮插件/卡片/弹窗（支持开放 Shadow DOM 如 quota 悬浮窗、Light DOM fixed/dialog 与 data-hachipet-platform）
+  function collectFloatingPlatforms() {
+    if (!document.body) return [];
+    ensureBodyFloatObserver();
+    const activeHosts = new Set();
+    const found = [];
+    const seen = new Set();
+
+    const addCandidate = (el, rootHost) => {
+      if (!el || seen.has(el)) return;
+      if (el.hasAttribute?.('data-hachipet-ignore') || el.closest?.('[data-hachipet-ignore]')) return;
+      if (el.hasAttribute?.('data-window-controls') || el.getAttribute?.('data-testid') === 'custom-window-controls') return;
+      seen.add(el);
+      let st;
+      try { st = getComputedStyle(el); } catch { return; }
+      const r = el.getBoundingClientRect?.();
+      if (!isVisibleFloatRect(el, st, r)) return;
+      const x = Math.max(0, Math.round(r.left * 10) / 10);
+      const y = Math.round(r.top * 10) / 10;
+      const right = Math.min(innerWidth, r.right);
+      const w = Math.round((right - x) * 10) / 10;
+      const h = Math.round(r.height);
+      if (w < 64) return;
+      found.push({ id: getFloatNodeId(el), x, y, w, h, kind: 'float', _host: rootHost });
+    };
+
+    const children = [...(document.body.children || [])];
+    for (const child of children) {
+      if (!child || child === host || child.hasAttribute?.(HOST_ATTR)) continue;
+      if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE' || child.tagName === 'LINK') continue;
+      if (child.hasAttribute?.('data-hachipet-ignore')) continue;
+      if (child.shadowRoot) {
+        activeHosts.add(child);
+        if (!floatHostObservers.has(child) && typeof MutationObserver === 'function') {
+          const obs = new MutationObserver(() => scheduleFloatSync());
+          try { obs.observe(child.shadowRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] }); } catch {}
+          floatHostObservers.set(child, obs);
+        }
+        const nodes = child.shadowRoot.querySelectorAll?.('*') || [];
+        for (const node of nodes) {
+          let st;
+          try { st = getComputedStyle(node); } catch { continue; }
+          if (st.position === 'fixed' || st.position === 'absolute' || node.hasAttribute?.('data-hachipet-platform')) {
+            addCandidate(node, child);
+          }
+        }
+      } else {
+        let st;
+        try { st = getComputedStyle(child); } catch { st = null; }
+        if (st && (st.position === 'fixed' || child.getAttribute?.('role') === 'dialog' || child.hasAttribute?.('data-hachipet-platform'))) {
+          addCandidate(child, child);
+        }
+      }
+    }
+
+    // 也支持页面主体内显式声明的 data-hachipet-platform 或悬浮 dialog
+    try {
+      for (const el of document.querySelectorAll('[data-hachipet-platform], [role="dialog"]')) {
+        if (el.closest?.('[' + HOST_ATTR + ']')) continue;
+        addCandidate(el, el);
+      }
+    } catch {}
+
+    // 清理已卸载的悬浮宿主监听器
+    for (const [node, obs] of floatHostObservers) {
+      if (!activeHosts.has(node) || !node.isConnected) {
+        try { obs.disconnect(); } catch {}
+        floatHostObservers.delete(node);
+      }
+    }
+
+    // 同位置嵌套盒子去重：保留最外层/更宽的顶边
+    found.sort((a, b) => a.y - b.y || b.w - a.w);
+    const dedup = [];
+    for (const item of found) {
+      const dup = dedup.some((p) =>
+        Math.abs(p.y - item.y) <= 6 &&
+        Math.min(p.x + p.w, item.x + item.w) - Math.max(p.x, item.x) > Math.min(p.w, item.w) * 0.6
+      );
+      if (!dup) dedup.push({ id: item.id, x: item.x, y: item.y, w: item.w, h: item.h, kind: 'float' });
+    }
+    return dedup;
+  }
   function syncLedges(force = false) {
     if (!ready) return;
     if (!force && (!pref.open || document.hidden)) return;
-    const ledges = collectLedges();
+    const sidebarLedges = collectLedges();
+    const floatLedges = collectFloatingPlatforms();
+    const ledges = [...sidebarLedges, ...floatLedges];
     let scrollDy = 0;
     if (observedSidebar && observedSidebar.isConnected) {
       const curTop = observedSidebar.scrollTop;
@@ -394,11 +520,12 @@ function hachiPetFloatingWidget(baseUrl) {
       lastSidebarScrollTop = curTop;
     }
     const key = ledges.length
-      ? ledges.map((r) => `${r.x},${r.y},${r.w}`).join(';')
+      ? ledges.map((r) => `${r.kind}:${r.id || ''}:${r.x},${r.y},${r.w}`).join(';')
       : 'none';
     if (!force && Math.abs(scrollDy) < 0.05 && key === ledgesKey) return;
     ledgesKey = key;
     host.dataset.ledgeCount = String(ledges.length);
+    host.dataset.floatCount = String(floatLedges.length);
     send('ledges', [ledges, scrollDy]);
   }
   function fmtElapsed(sec) {
@@ -1139,6 +1266,7 @@ function hachiPetFloatingWidget(baseUrl) {
     disposed = true; closeMenu();
     detachComposerObservers();
     detachSidebarObservers();
+    detachFloatObservers();
     clearTimeout(aiGoneTimer);
     clearTimeout(aiClearTimer);
     clearInterval(aiTickTimer);

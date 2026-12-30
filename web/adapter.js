@@ -16,10 +16,12 @@
   let menuPoint = { x: innerWidth / 2, y: innerHeight / 2 };
   const pending = [];
   let avoidRect = null;
-  let ledges = [];                 // 左侧项目栏每一行（项目标题 / session）的单向落脚平台
+  let ledges = [];                 // 左侧项目栏各行 + 页面内其他悬浮插件/卡片（如 quota 悬浮窗）的单向落脚平台
   let prevPlatformFloor = null;
+  let prevPlatformId = null;
+  let prevPlatformX = null;
   let wasOnPlatform = false;
-  let wasOnKind = null;            // 'composer' | 'sidebar' | null
+  let wasOnKind = null;            // 'composer' | 'sidebar' | 'float' | null
   let pendingSidebarDy = 0;        // 左侧栏滚动带来的屏幕坐标垂直位移（上滚为负、下滚为正）
   let pressing = false;
   let hookedBody = null;
@@ -143,7 +145,11 @@
       const scrollDy = Number(command.args?.[1]) || 0;
       ledges = Array.isArray(list)
         ? list.filter((r) => r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0)
-            .map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, kind: r.kind === 'project' ? 'project' : 'session' }))
+            .map((r) => ({
+              id: typeof r.id === 'string' ? r.id : '',
+              x: r.x, y: r.y, w: r.w, h: r.h,
+              kind: r.kind === 'float' ? 'float' : r.kind === 'project' ? 'project' : 'session'
+            }))
             .sort((a, b) => a.y - b.y)
         : [];
       if (scrollDy) pendingSidebarDy += scrollDy;
@@ -194,12 +200,42 @@
       body.hopTo = (x, far) => {
         const now = performance.now();
         const onComposer = Boolean(avoidRect) && body.planted && Math.abs(body.F.y - avoidRect.y) < 2;
-        const sidebarMatches = ledges.filter((r) => body.F.x >= r.x && body.F.x <= r.x + r.w);
+        const sidebarLedges = ledges.filter((r) => r.kind !== 'float');
+        const floatLedges = ledges.filter((r) => r.kind === 'float');
+        const sidebarMatches = sidebarLedges.filter((r) => body.F.x >= r.x && body.F.x <= r.x + r.w);
         const curLedgeIdx = sidebarMatches.findIndex((r) => body.planted && Math.abs(body.F.y - r.y) < 3);
         const onLedge = curLedgeIdx >= 0;
+        const half = halfWidth();
+        const onFloat = floatLedges.find((r) => body.F.x + half > r.x && body.F.x - half < r.x + r.w && body.planted && Math.abs(body.F.y - r.y) < 3) || null;
         const canSwitchLevel = body.planted && now >= levelCooldownUntil;
         hop(x, far);
         if (!(body.F.vy < 0)) return;
+
+        // 0) 其他悬浮插件/卡片（如 quota 悬浮窗）：支持偶尔跳上与跳下
+        if (onFloat) {
+          if (!canSwitchLevel || Math.random() > 0.35) return;
+          window.__hpJumpDown = (window.__hpJumpDown || 0) + 1;
+          descend = true;
+          descendUntilY = Infinity;
+          levelCooldownUntil = now + 9000 + Math.random() * 9000;
+          return;
+        }
+        if (canSwitchLevel && floatLedges.length) {
+          const targetFloat = floatLedges.find((r) =>
+            x + half > r.x && x - half < r.x + r.w &&
+            r.y < body.F.y - 12 && body.F.y - r.y <= 260 &&
+            r.y >= (body.minSitFootY ?? 158)
+          );
+          if (targetFloat && Math.random() < 0.35) {
+            const need = body.F.y - targetFloat.y + 24;
+            const vy = Math.sqrt(2 * 2600 * need);
+            const wasVy = Math.abs(body.F.vy);
+            body.F.vx *= wasVy / vy;
+            body.F.vy = -vy;
+            levelCooldownUntil = now + 9000 + Math.random() * 9000;
+            return;
+          }
+        }
 
         // 1) 左侧项目栏：支持在各个项目行 / session 行之间上下跳跃
         if (sidebarMatches.length) {
@@ -266,7 +302,6 @@
           return;
         }
         if (!canSwitchLevel || body.F.y <= avoidRect.y + 8) return;
-        const half = halfWidth();
         const targetOver = x + half > avoidRect.x && x - half < avoidRect.x + avoidRect.w;
         if (!targetOver || Math.random() > 0.35) return;
         const need = body.F.y - avoidRect.y + 26;
@@ -295,18 +330,22 @@
     const draggingDown = Boolean(b.pull && (b.pull.y - b.pull.y0) > 60);
     const refY = draggingDown ? b.pull.y : b.F.y;
 
-    // 收集当前横向命中的所有候选平台（输入框 + 左侧栏可见项目/会话行）
-    // 仅在拎起（held）态过滤明显高于腋下的侧栏行；输入框与自由下落回弹（free）态不做腋下高度过滤，
+    // 收集当前横向命中的所有候选平台（输入框 + 左侧栏可见项目/会话行 + 其他悬浮插件/卡片）
+    // 仅在拎起（held）态过滤明显高于腋下的侧栏/悬浮行；输入框与自由下落回弹（free）态不做腋下高度过滤，
     // 防止下落缩回坐姿前 H.y 降低导致输入框被误过滤而直接穿模落回窗口底部。
     const sidebarMinY = b.mode === 'held' ? Math.max(minPlatY, b.H.y + 20) : minPlatY;
     const hits = [];
     if (avoidRect && b.F.x + half > avoidRect.x && b.F.x - half < avoidRect.x + avoidRect.w) {
-      hits.push({ y: Math.min(base, Math.max(120, avoidRect.y)), kind: 'composer' });
+      hits.push({ id: 'composer', x: avoidRect.x, y: Math.min(base, Math.max(120, avoidRect.y)), kind: 'composer' });
     }
     const whipping = b.mode === 'held' && Math.hypot(b.F.vx, b.F.vy) > 850;
     for (const r of ledges) {
-      if (!whipping && b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= sidebarMinY && r.y < base - 8) {
-        hits.push({ y: r.y, kind: 'sidebar' });
+      if (r.kind === 'float') {
+        if (!whipping && b.F.x + half > r.x && b.F.x - half < r.x + r.w && r.y >= sidebarMinY && r.y < base - 8) {
+          hits.push({ id: r.id || '', x: r.x, y: r.y, kind: 'float' });
+        }
+      } else if (!whipping && b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= sidebarMinY && r.y < base - 8) {
+        hits.push({ id: '', x: r.x, y: r.y, kind: 'sidebar' });
       }
     }
     hits.sort((a, c) => a.y - c.y);
@@ -316,11 +355,37 @@
 
     let floor = base;
     let landedKind = null;
-    if (hits.length) {
+    let landedId = null;
+    let landedX = null;
+
+    // 站在悬浮插件（如 quota 悬浮窗）上时，若用户拖动悬浮窗移动，桌宠跟着 1:1 水平+垂直乘车移动
+    const movedFloat = (!descend && !draggingDown && wasOnPlatform && wasOnKind === 'float' &&
+      prevPlatformId && b.mode === 'sit' && !b.pull && prevPlatformFloor !== null &&
+      Math.abs(b.F.y - prevPlatformFloor) <= 4)
+      ? ledges.find((r) => r.kind === 'float' && r.id === prevPlatformId && r.y >= minPlatY && r.y < base - 8 &&
+          ((prevPlatformX !== null && Math.abs(r.x - prevPlatformX) > 0.05) || Math.abs(r.y - prevPlatformFloor) > 0.05 ||
+            (b.F.x + half > r.x && b.F.x - half < r.x + r.w)))
+      : null;
+
+    if (movedFloat) {
+      const dx = prevPlatformX !== null ? (movedFloat.x - prevPlatformX) : 0;
+      const dy = movedFloat.y - prevPlatformFloor;
+      if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+        const px = b.padX ?? 40;
+        b.F.x = Math.max(px, Math.min(innerWidth - px, b.F.x + dx));
+        b.F.y = movedFloat.y;
+        b.shadowFloor = movedFloat.y;
+        window.PET?.boost?.(280);
+      }
+      floor = movedFloat.y;
+      landedKind = 'float';
+      landedId = movedFloat.id;
+      landedX = movedFloat.x;
+    } else if (hits.length) {
       if (descend) {
         // 向下跳时跳过当前层，只接住 >= descendUntilY 的下层目标行（Infinity 则直落底部）
         const nextFloor = hits.find((p) => p.y >= descendUntilY && refY <= p.y + 1);
-        if (nextFloor) { floor = nextFloor.y; landedKind = nextFloor.kind; }
+        if (nextFloor) { floor = nextFloor.y; landedKind = nextFloor.kind; landedId = nextFloor.id; landedX = nextFloor.x; }
       } else if (!draggingDown && wasOnPlatform && wasOnKind === 'sidebar' && scrollDy !== 0 &&
           b.mode === 'sit' && !b.pull && prevPlatformFloor !== null && Math.abs(b.F.y - prevPlatformFloor) <= 4) {
         // 站在左侧栏行上且侧栏正在滚动：按精确滚轮位移 1:1 跟随该行上下移动；
@@ -336,13 +401,15 @@
         if (best) {
           floor = best.y;
           landedKind = 'sidebar';
+          landedId = best.id;
+          landedX = best.x;
           b.F.y = best.y;
           b.shadowFloor = best.y;
           window.PET?.boost?.(280);
         } else {
           // 原行已滚出可视区：从当前位置往下找最近的平台承接，找不到则自然落回窗口底部
           const fallback = hits.find((p) => Math.max(minPlatY, shiftedY) <= p.y + 1);
-          if (fallback) { floor = fallback.y; landedKind = fallback.kind; }
+          if (fallback) { floor = fallback.y; landedKind = fallback.kind; landedId = fallback.id; landedX = fallback.x; }
           window.PET?.boost?.(280);
         }
       } else {
@@ -355,6 +422,8 @@
         if (ridingTarget) {
           floor = ridingTarget.y;
           landedKind = ridingTarget.kind;
+          landedId = ridingTarget.id;
+          landedX = ridingTarget.x;
           b.F.y = ridingTarget.y;
           if (Number.isFinite(b.shadowFloor) && Math.abs(b.shadowFloor - prevPlatformFloor) <= 6) {
             b.shadowFloor = ridingTarget.y;
@@ -362,7 +431,7 @@
           window.PET?.boost?.(280);
         } else {
           const landed = hits.find((p) => refY <= p.y + 1);
-          if (landed) { floor = landed.y; landedKind = landed.kind; }
+          if (landed) { floor = landed.y; landedKind = landed.kind; landedId = landed.id; landedX = landed.x; }
         }
       }
     }
@@ -376,6 +445,8 @@
     wasOnPlatform = floor < base - 2 && Math.abs(b.F.y - floor) <= 4 && b.mode === 'sit';
     wasOnKind = wasOnPlatform ? landedKind : null;
     prevPlatformFloor = wasOnPlatform ? floor : null;
+    prevPlatformId = wasOnPlatform ? landedId : null;
+    prevPlatformX = wasOnPlatform ? landedX : null;
   }
 
   addEventListener('message', (event) => {
@@ -392,9 +463,10 @@
     run(command);
   });
 
-  // 验收脚本用的只读诊断：当前平台矩形、左侧栏行平台与桌宠落点。
+  // 验收脚本用的只读诊断：当前平台矩形、左侧栏行平台与悬浮插件平台。
   window.__hpDiag = () => ({
     avoid: avoidRect, ledgesCount: ledges.length, ledgesSample: ledges.slice(0, 5),
+    floats: ledges.filter((r) => r.kind === 'float'),
     floor: window.PET?.body?.floor ?? null,
     x: window.PET?.body?.F?.x ?? null, y: window.PET?.body?.F?.y ?? null,
     mode: window.PET?.body?.mode ?? null, hooked: hookedBody === window.PET?.body, calls: window.__hpAvoidCalls || 0,
