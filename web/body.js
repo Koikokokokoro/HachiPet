@@ -135,8 +135,12 @@ export class Body {
 
   stepGrow(dt) {
     const g = this.grow, T = g.track; this.F.x += (T.x - this.F.x) * (1 - Math.exp(-6 * dt));
+    if (this.F.y < this.floor) {
+      this.F.vy += G * dt; this.F.y = Math.min(this.floor, this.F.y + this.F.vy * dt);
+      if (this.F.y >= this.floor) this.F.vy = 0;
+    } else if (this.F.y > this.floor) { this.F.y = this.floor; this.F.vy = 0; }
     if (g.step(dt, this.goal ?? this.dim.nat, this.dim.nat * .55)) return this.sitDown(6);
-    const p = T.at(g.L, g.t); this.H.x = p[0] + this.F.x - T.x; this.H.y = p[1]; this.H.vx = this.H.vy = 0;
+    const p = T.at(g.L, g.t); this.H.x = p[0] + this.F.x - T.x; this.H.y = p[1] + this.F.y - T.floor; this.H.vx = this.H.vy = 0;
   }
   stepAct(dt) {
     const a = this.act, n = a.thump, done = a.step(dt), f = a.foot, p = a.pit; this.F.x = f[0]; this.F.y = f[1]; this.H.x = p[0]; this.H.y = p[1]; this.H.vx = this.H.vy = 0;
@@ -150,6 +154,11 @@ export class Body {
     H.x += H.vx * dt; H.y = Math.max(this.floor - far, H.y + H.vy * dt);
     const dx = H.x - F.x, max = Math.abs(H.y - F.y) * .5;
     F.x += dx * 1.8 * dt; if (Math.abs(dx) > max) F.x += (dx - Math.sign(dx) * max) * (1 - Math.exp(-10 * dt));
+    // 追逗猫棒横移走下输入框/悬浮窗/侧栏边缘时受重力自然落地，避免脚底悬空
+    if (F.y < this.floor) {
+      F.vy += G * dt; F.y = Math.min(this.floor, F.y + F.vy * dt);
+      if (F.y >= this.floor) F.vy = 0;
+    } else if (F.y > this.floor) { F.y = this.floor; F.vy = 0; }
   }
 
   stepSit(dt) {

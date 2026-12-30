@@ -5,8 +5,8 @@ const lerp = (a, b, t) => a + (b - a) * t;
 export function spine(b) {
   const L = b.size, wob = (x, y, tx, ty, t) => { const j = b.jelly * Math.sin(Math.PI * t) * Math.sin(b.jt * 26 - t * 5); return [x + j * ty, y - j * tx, ty, -tx]; };
   if (b.grow) {                                       // 干活长高：顺着 grow.js 的曲线
-    const { track: T, t: time } = b.grow, ox = b.F.x - T.x;
-    return t => { const [x, y, tx, ty] = T.at(L * (1 - t), time); return wob(x + ox, y, tx, ty, t); };
+    const { track: T, t: time } = b.grow, ox = b.F.x - T.x, oy = b.F.y - T.floor;
+    return t => { const [x, y, tx, ty] = T.at(L * (1 - t), time); return wob(x + ox, y + oy, tx, ty, t); };
   }
   if (b.act) return t => { const [x, y, tx, ty] = b.act.at(L * (1 - t)); return wob(x, y, tx, ty, t); };
   const { H, F } = b, k = L / 3, top = [Math.sin(b.tilt), Math.cos(b.tilt)];
