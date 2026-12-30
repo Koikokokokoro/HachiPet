@@ -165,7 +165,7 @@ try {
   console.log('PASS restore anime and muted');
   } finally {
   try {
-    await pet(`(async()=>{await PET.skin('anime');PET.best(initialBest);PET.mute(true);PET.home();
+    await pet(`(async()=>{PET.manual(false);await PET.skin('anime');PET.best(${Number(initialBest) || 0});PET.mute(true);PET.home();
       delete document.hidden;delete document.visibilityState;PET.manual(false);
       document.dispatchEvent(new Event('visibilitychange'));})()`);
     await host(`(()=>{const h=document.querySelector('[data-agy-hachipet-host]');if(!h)return true;const s=h.shadowRoot,f=s.querySelector('iframe');
