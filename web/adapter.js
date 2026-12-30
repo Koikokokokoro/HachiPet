@@ -25,6 +25,9 @@
   let pendingSidebarDy = 0;        // 左侧栏滚动带来的屏幕坐标垂直位移（上滚为负、下滚为正）
   let pressing = false;
   let hookedBody = null;
+  let hookedBrain = null;
+  let rawHop = null;
+  let lastToyPlan = null;
   let descend = false;             // 主动跳下平台的那一次，落地前跳过当前层
   let descendUntilY = Infinity;    // 跳往下一行时允许落在目标行；Infinity 表示直落窗口底部
   let levelCooldownUntil = 0;      // 上下层切换的冷却，避免来回频繁蹦
@@ -194,10 +197,12 @@
       if (active || (++n & 3) === 0) avoidNow();
     };
 
-    // 在输入框或左侧项目栏上方挪动时，偶尔跳到上方行/平台或跳下到下方行。
+    // 在输入框、悬浮窗或左侧项目栏上方挪动时，偶尔跳到上方行/平台或跳下到下方行。
     const hop = typeof body.hopTo === 'function' ? body.hopTo.bind(body) : null;
+    rawHop = hop;
     if (hop) {
       body.hopTo = (x, far) => {
+        if (window.PET?.toyNow?.on) { hop(x, far); return; }
         const now = performance.now();
         const onComposer = Boolean(avoidRect) && body.planted && Math.abs(body.F.y - avoidRect.y) < 2;
         const sidebarLedges = ledges.filter((r) => r.kind !== 'float');
@@ -314,6 +319,242 @@
         levelCooldownUntil = now + 12000 + Math.random() * 10000;
       };
     }
+
+    // 挂钩 brain.play：追逗猫棒时优先规划经由输入框 / 悬浮窗 / 左侧栏行的最优跳跃路线，
+    // 能跳近一点够到就先跳上去，尽量少拉长（并能借助多级跳台够到原本够不到的高处）。
+    const brain = window.PET?.brain;
+    if (brain && brain !== hookedBrain && typeof brain.play === 'function') {
+      hookedBrain = brain;
+      const origPlay = brain.play.bind(brain);
+      brain.play = (dt, b, toy, paw) => {
+        if (brain.hug > 0 || brain.rest > 0 || !toy?.on || b.pull || (b.mode !== 'sit' && b.mode !== 'reach')) {
+          lastToyPlan = null;
+          return origPlay(dt, b, toy, paw);
+        }
+        const plan = planToyRoute(b, toy, paw, brain.doll);
+        lastToyPlan = plan;
+        if (!plan || !plan.next) return origPlay(dt, b, toy, paw);
+
+        // 若正在过度拉伸或够不到，且跳上更优跳台收益显著，先收手落地再跳过去
+        if (b.mode === 'reach') {
+          const [tx, ty] = toy.bob;
+          const dist = Math.hypot(b.H.x - tx, b.H.y - paw * 1.1 - ty);
+          if (brain.near > 0.05 || dist < 72) return origPlay(dt, b, toy, paw);
+          if (plan.shouldSwitchFromReach) {
+            b.letGo();
+            return;
+          }
+          return origPlay(dt, b, toy, paw);
+        }
+
+        // sit 态按规划路径走到起跳点并做精确抛物线跳跃 / 跳下
+        if (b.planted && brain.hopT < 0) {
+          const { next, takeoffX, landX } = plan;
+          if (Math.abs(b.F.x - takeoffX) > 34) {
+            if (rawHop) { rawHop(takeoffX, 115); brain.hopT = 0.36; }
+            return;
+          }
+          if (next.kind === 'floor') {
+            descend = true;
+            descendUntilY = Infinity;
+            if (rawHop) { rawHop(landX, 115); brain.hopT = 0.42; }
+            return;
+          }
+          // 统一精确抛物线起跳（支持向上爬、同层跨缝隙跳、以及向下精准落到另一较高平台如悬浮窗->输入框）
+          const jumpLandX = surfaceClampX(next, Math.max(b.F.x - 240, Math.min(b.F.x + 240, landX)));
+          const peakY = Math.min(b.F.y, next.y) - 34;
+          const rise = Math.max(24, b.F.y - peakY);
+          const fall = Math.max(24, next.y - peakY);
+          const vy = -Math.sqrt(2 * 2600 * rise);
+          const tFlight = (-vy / 2600) + Math.sqrt(2 * fall / 2600);
+          const vx = Math.max(-720, Math.min(720, (jumpLandX - b.F.x) / Math.max(0.14, tFlight)));
+          b.F.vy = vy;
+          b.F.vx = vx;
+          b.F.y -= 1;
+          b.qv += 2.5;
+          b.events.push('hop');
+          if (next.y > b.F.y + 4) {
+            descend = true;
+            descendUntilY = next.y - 2;
+          } else {
+            descend = false;
+            descendUntilY = Infinity;
+          }
+          brain.hopT = 0.44;
+          return;
+        }
+        return;
+      };
+    }
+  }
+
+  function buildSurfaces(b) {
+    const base = innerHeight - 6;
+    const px = b.padX ?? 40;
+    const minPlatY = Math.min(base, Math.max(120, b.minSitFootY ?? 150));
+    const list = [{ id: 'floor', x0: px, x1: Math.max(px + 20, innerWidth - px), y: base, kind: 'floor' }];
+    if (avoidRect && avoidRect.y >= minPlatY && avoidRect.y < base - 8) {
+      list.push({ id: 'composer', x0: avoidRect.x, x1: avoidRect.x + avoidRect.w, y: avoidRect.y, kind: 'composer' });
+    }
+    for (let i = 0; i < ledges.length; i++) {
+      const r = ledges[i];
+      if (r.y >= minPlatY && r.y < base - 8 && r.w >= 48) {
+        list.push({ id: r.id || `${r.kind}-${i}`, x0: r.x, x1: r.x + r.w, y: r.y, kind: r.kind });
+      }
+    }
+    return list;
+  }
+
+  function surfaceClampX(s, x) {
+    const pad = Math.min(20, Math.max(6, (s.x1 - s.x0) * 0.18));
+    return Math.max(s.x0 + pad, Math.min(s.x1 - pad, x));
+  }
+
+  // Dijkstra 多级平台路径规划：优先借由输入框/悬浮窗/侧栏行跳近并减少拉伸，也能爬高够到原本够不到的逗猫棒。
+  function planToyRoute(b, toy, paw, isDoll) {
+    const surfaces = buildSurfaces(b);
+    if (surfaces.length <= 1) return null;
+    // 用逗猫棒的稳态悬垂中心做路线规划，避免单摆左右晃动导致起跳点来回抖动
+    const [bobX, bobY] = toy.bob;
+    const tx = Number.isFinite(toy.x) ? toy.x : bobX;
+    const ty = Number.isFinite(toy.y) && Number.isFinite(toy.len) ? (toy.y + toy.len) : bobY;
+    const half = halfWidth();
+    const reachMax = isDoll ? (b.dim.sitH * 1.15 + 115) : (b.dim.nat + 403);
+    // 舒适高度设在几乎不拉长身子的自然站/坐够高，只要能靠跳上跳台少拉长 50px+ 就优先走跳台路线
+    const comfortUp = isDoll ? (b.dim.sitH * 0.95) : (b.dim.nat * 0.62 + paw * 0.45);
+    const MAX_CLIMB = 250;
+    const MAX_GAP_X = 230;
+
+    // 确定当前脚下所在平台索引
+    let curIdx = 0;
+    let bestCurDist = Infinity;
+    for (let i = 0; i < surfaces.length; i++) {
+      const s = surfaces[i];
+      const pad = s.kind === 'sidebar' ? 0 : half;
+      if (b.F.x + pad >= s.x0 && b.F.x - pad <= s.x1) {
+        const dy = Math.abs(b.floor - s.y);
+        if (dy < bestCurDist) { bestCurDist = dy; curIdx = i; }
+      }
+    }
+
+    const n = surfaces.length;
+    const distCost = new Array(n).fill(Infinity);
+    const hopCount = new Array(n).fill(0);
+    const prevIdx = new Array(n).fill(-1);
+    const prevTakeoff = new Array(n).fill(0);
+    const prevLand = new Array(n).fill(0);
+    const entryX = new Array(n).fill(b.F.x);
+    const visited = new Array(n).fill(false);
+    distCost[curIdx] = 0;
+    entryX[curIdx] = b.F.x;
+
+    for (let iter = 0; iter < n; iter++) {
+      let u = -1, best = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!visited[i] && distCost[i] < best) { best = distCost[i]; u = i; }
+      }
+      if (u < 0) break;
+      visited[u] = true;
+      const A = surfaces[u];
+      for (let v = 0; v < n; v++) {
+        if (visited[v] || u === v) continue;
+        const B = surfaces[v];
+        const climb = A.y - B.y;
+        if (climb > MAX_CLIMB) continue;
+        const overlapL = Math.max(A.x0, B.x0);
+        const overlapR = Math.min(A.x1, B.x1);
+        let takeoffX, landX, gapX;
+        if (overlapR >= overlapL) {
+          const desired = Math.max(overlapL, Math.min(overlapR, tx));
+          const curX = entryX[u];
+          // 若当前站位已经在水平重叠范围内，直接就地起跳，不再来回挪步对齐
+          if (curX >= overlapL && curX <= overlapR && Math.abs(curX - surfaceClampX(B, curX)) <= 120) {
+            takeoffX = surfaceClampX(A, curX);
+            landX = surfaceClampX(B, Math.max(takeoffX - 200, Math.min(takeoffX + 200, tx)));
+          } else {
+            takeoffX = surfaceClampX(A, desired);
+            landX = surfaceClampX(B, desired);
+          }
+          gapX = 0;
+        } else if (A.x1 < B.x0) {
+          gapX = B.x0 - A.x1;
+          if (gapX > MAX_GAP_X) continue;
+          takeoffX = surfaceClampX(A, A.x1);
+          landX = surfaceClampX(B, B.x0);
+        } else {
+          gapX = A.x0 - B.x1;
+          if (gapX > MAX_GAP_X) continue;
+          takeoffX = surfaceClampX(A, A.x0);
+          landX = surfaceClampX(B, B.x1);
+        }
+        const walk = Math.abs(takeoffX - entryX[u]);
+        const edgeCost = 62 + walk * 0.18 + gapX * 0.3 + (climb > 0 ? climb * 0.1 : 18);
+        const cand = distCost[u] + edgeCost;
+        if (cand < distCost[v]) {
+          distCost[v] = cand;
+          hopCount[v] = hopCount[u] + 1;
+          prevIdx[v] = u;
+          prevTakeoff[v] = takeoffX;
+          prevLand[v] = landX;
+          entryX[v] = landX;
+        }
+      }
+    }
+
+    const evalGoal = (i) => {
+      const s = surfaces[i];
+      const standX = surfaceClampX(s, tx);
+      const hDist = Math.abs(tx - standX);
+      const up = s.y - ty;
+      const walkOnGoal = Math.abs(standX - entryX[i]);
+      const belowFloor = up < -18;
+      const tooHigh = up > reachMax;
+      const tooFarX = hDist > 260;
+      const reachable = !belowFloor && !tooHigh && !tooFarX;
+      const excessStretch = Math.max(0, up - comfortUp);
+      let penalty = 0;
+      if (belowFloor) penalty += 4000 + (-up) * 12;
+      if (tooHigh) penalty += 5000 + (up - reachMax) * 10;
+      if (tooFarX) penalty += 3000 + (hDist - 260) * 6;
+      const total = distCost[i] + walkOnGoal * 0.2 + hDist * 0.8 + excessStretch * 2.3 + penalty;
+      return { i, s, standX, hDist, up, excessStretch, reachable, total, hops: hopCount[i] };
+    };
+
+    const curEval = evalGoal(curIdx);
+    let bestEval = curEval;
+    for (let i = 0; i < n; i++) {
+      if (!Number.isFinite(distCost[i])) continue;
+      const ev = evalGoal(i);
+      if (ev.total < bestEval.total) bestEval = ev;
+    }
+
+    if (bestEval.i === curIdx) {
+      return { goal: curEval.s.id, next: null, curUp: Math.round(curEval.up), hops: 0 };
+    }
+    const improvement = curEval.total - bestEval.total;
+    const mustLeave = !curEval.reachable && bestEval.reachable;
+    const sitThreshold = 35;
+    const reachThreshold = 85;
+    if (!mustLeave && improvement < sitThreshold) {
+      return { goal: curEval.s.id, next: null, curUp: Math.round(curEval.up), hops: 0 };
+    }
+
+    let first = bestEval.i;
+    while (prevIdx[first] !== -1 && prevIdx[first] !== curIdx) {
+      first = prevIdx[first];
+    }
+    if (prevIdx[first] !== curIdx) return null;
+    const nextSurf = surfaces[first];
+    return {
+      goal: bestEval.s.id,
+      goalY: bestEval.s.y,
+      next: nextSurf,
+      takeoffX: prevTakeoff[first],
+      landX: first === bestEval.i ? bestEval.standX : prevLand[first],
+      hops: bestEval.hops,
+      savedStretch: Math.round(Math.max(0, curEval.excessStretch - bestEval.excessStretch)),
+      shouldSwitchFromReach: mustLeave || (curEval.excessStretch > 80 && improvement >= reachThreshold)
+    };
   }
 
   // 输入框上沿与左侧项目栏各行都是“单向地面”：只有从上方落下来时才停在对应行上沿。
@@ -463,10 +704,11 @@
     run(command);
   });
 
-  // 验收脚本用的只读诊断：当前平台矩形、左侧栏行平台与悬浮插件平台。
+  // 验收脚本用的只读诊断：当前平台矩形、左侧栏行平台、悬浮插件平台与逗猫棒路径规划。
   window.__hpDiag = () => ({
     avoid: avoidRect, ledgesCount: ledges.length, ledgesSample: ledges.slice(0, 5),
     floats: ledges.filter((r) => r.kind === 'float'),
+    toyPlan: lastToyPlan ? { goal: lastToyPlan.goal, next: lastToyPlan.next?.id || null, hops: lastToyPlan.hops, savedStretch: lastToyPlan.savedStretch ?? 0 } : null,
     floor: window.PET?.body?.floor ?? null,
     x: window.PET?.body?.F?.x ?? null, y: window.PET?.body?.F?.y ?? null,
     mode: window.PET?.body?.mode ?? null, hooked: hookedBody === window.PET?.body, calls: window.__hpAvoidCalls || 0,
