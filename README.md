@@ -77,6 +77,16 @@ git clone https://github.com/Koikokokokoro/HachiPet.git ~/.gemini/config/plugins
 | **糖猫玩偶** | 滚圈圈、弹簧步、跳舞（完整独舞包） | 和原版一样可拉伸，支持打包帧动画跳舞 |
 | **人形** | 吃小鱼干、伸懒腰、转圈圈、打瞌睡、打游戏、变魔术、吹泡泡 | 摸头冒爱心、戳烦会生气、拎起会蹬腿 |
 
+## Star 趋势
+
+<a href="https://www.star-history.com/#Hajimi0721owo/HachiPet&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=hajimi0721owo/hachipet&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=hajimi0721owo/hachipet&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=hajimi0721owo/hachipet&type=Date" />
+ </picture>
+</a>
+
 ---
 
 ## 与原版桌面端的差异
