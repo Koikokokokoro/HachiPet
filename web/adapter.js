@@ -296,16 +296,16 @@
     const refY = draggingDown ? b.pull.y : b.F.y;
 
     // 收集当前横向命中的所有候选平台（输入框 + 左侧栏可见项目/会话行）
-    // 悬空/拎起时，平台不能高于桌宠腋下位置，避免脚被高于头部的侧栏行卡住对折
-    const platFloorMinY = b.mode === 'sit' ? minPlatY : Math.max(minPlatY, b.H.y + (b.dim?.nat ?? 180) * 0.48);
+    // 仅在拎起（held）态过滤明显高于腋下的侧栏行；输入框与自由下落回弹（free）态不做腋下高度过滤，
+    // 防止下落缩回坐姿前 H.y 降低导致输入框被误过滤而直接穿模落回窗口底部。
+    const sidebarMinY = b.mode === 'held' ? Math.max(minPlatY, b.H.y + 20) : minPlatY;
     const hits = [];
     if (avoidRect && b.F.x + half > avoidRect.x && b.F.x - half < avoidRect.x + avoidRect.w) {
-      const cy = Math.min(base, Math.max(120, avoidRect.y));
-      if (cy >= platFloorMinY) hits.push({ y: cy, kind: 'composer' });
+      hits.push({ y: Math.min(base, Math.max(120, avoidRect.y)), kind: 'composer' });
     }
     const whipping = b.mode === 'held' && Math.hypot(b.F.vx, b.F.vy) > 850;
     for (const r of ledges) {
-      if (!whipping && b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= platFloorMinY && r.y < base - 8) {
+      if (!whipping && b.F.x >= r.x && b.F.x <= r.x + r.w && r.y >= sidebarMinY && r.y < base - 8) {
         hits.push({ y: r.y, kind: 'sidebar' });
       }
     }
